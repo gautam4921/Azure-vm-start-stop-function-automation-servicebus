@@ -120,6 +120,7 @@ resource "azurerm_role_assignment" "pipeline_function_deployer" {
 }
 
 ## pipeline identity Reader at the lab resource group scope.
+/*
 resource "azurerm_role_assignment" "pipeline_resource_group_reader" {
   count = var.pipeline_service_principal_object_id == null ? 0 : 1
 
@@ -130,3 +131,4 @@ resource "azurerm_role_assignment" "pipeline_resource_group_reader" {
   principal_id   = var.pipeline_service_principal_object_id
   principal_type = "ServicePrincipal"
 }
+*/

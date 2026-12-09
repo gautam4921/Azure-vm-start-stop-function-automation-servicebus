@@ -280,3 +280,26 @@ Therefore, even if you push changes to:
 - requirements.txt
 - Terraform files
 the pipeline will not automatically run.
+
+## Error while deleting terraform resource 
+Verify the existing Reader assignment
+Run this command:
+az role assignment show `
+  --ids "/subscriptions/cd6208f9-14cc-4d2d-a201-43ec9eeda060/resourceGroups/rg-vm-sb-lab/providers/Microsoft.Authorization/roleAssignments/04373ac0-e3d5-88f7-b00a-c77451ba9d04" `
+  -o json
+
+If Azure returns RoleAssignmentNotFound, the Reader assignment is no longer present.
+Azure DevOps identity already has Contributor access at the lab resource group, the additional Reader assignment is redundant.
+If Step 2 confirms that the Reader assignment is absent, you can remove its stale Terraform state entry:  
+
+terraform state rm 'azurerm_role_assignment.pipeline_resource_group_reader[0]'
+Then remove or comment out the corresponding pipeline_resource_group_reader resource block in main.tf.
+
+Recreate the custom role
+After the verification and state correction:
+terraform fmt -recursive
+terraform validate
+terraform plan -out=tfplan
+Review the plan before applying.
+
+Do not remove the existing Contributor assignment. Do not run terraform destroy.
