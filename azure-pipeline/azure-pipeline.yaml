@@ -1,0 +1,187 @@
+
+trigger: none
+
+pr: none
+
+parameters:
+  - name: vmName
+    displayName: Virtual Machine Name
+    type: string
+    default: vm-sb-lab-01
+
+  - name: vmResourceGroup
+    displayName: VM Resource Group
+    type: string
+    default: rg-vm-sb-lab
+
+  - name: operation
+    displayName: VM Operation
+    type: string
+    default: stop
+    values:
+      - start
+      - stop
+
+variables:
+  serviceConnection: sc-azure-vm-automation
+  labResourceGroup: rg-vm-sb-lab
+  queueName: vm-automation-queue
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+
+# ------------------------------------------------
+# STAGE 1 - BUILD FUNCTION APPLICATION
+# ------------------------------------------------
+
+- stage: Build
+  displayName: Build Function Application
+
+  jobs:
+    - job: BuildFunction
+      displayName: Package Python Function
+
+      steps:
+
+        - task: UsePythonVersion@0
+          displayName: Use Python 3.11
+          inputs:
+            versionSpec: '3.11'
+
+        - script: |
+            set -euo pipefail
+
+            python --version
+
+            echo "Checking Python syntax..."
+            python -m compileall function-app
+
+            echo "Creating Function ZIP package..."
+
+            cd function-app
+
+            zip -r "$(Build.ArtifactStagingDirectory)/functionapp.zip" . \
+              -x ".venv/*" \
+                 "venv/*" \
+                 "__pycache__/*" \
+                 ".pytest_cache/*" \
+                 "local.settings.json" \
+                 ".git/*"
+
+          displayName: Build and ZIP Function
+
+        - task: PublishPipelineArtifact@1
+          displayName: Publish Function Artifact
+          inputs:
+            targetPath: '$(Build.ArtifactStagingDirectory)'
+            artifact: functionapp
+
+
+# ------------------------------------------------
+# STAGE 2 - DEPLOY FUNCTION AND SEND VM REQUEST
+# ------------------------------------------------
+
+- stage: DeployAndSend
+  displayName: Deploy Function and Send VM Request
+  dependsOn: Build
+
+  condition: succeeded()
+
+  jobs:
+    - job: DeployFunction
+      displayName: Deploy Function and Submit Message
+
+      steps:
+
+        - checkout: self
+
+        - task: DownloadPipelineArtifact@2
+          displayName: Download Function Artifact
+          inputs:
+            artifact: functionapp
+            path: '$(Pipeline.Workspace)/functionapp'
+
+        - task: UsePythonVersion@0
+          displayName: Use Python 3.11
+          inputs:
+            versionSpec: '3.11'
+
+        - task: AzureCLI@2
+          displayName: Deploy Function and Send Service Bus Message
+
+          inputs:
+            azureSubscription: $(serviceConnection)
+            scriptType: bash
+            scriptLocation: inlineScript
+
+            inlineScript: |
+
+              set -euo pipefail
+
+              RG="$(labResourceGroup)"
+
+              echo "Finding Terraform-created Function App..."
+
+              FUNCTION_APP_NAME=$(az functionapp list \
+                --resource-group "$RG" \
+                --query "[?starts_with(name, 'func-vm-lab-')].name | [0]" \
+                -o tsv)
+
+              if [ -z "$FUNCTION_APP_NAME" ] || [ "$FUNCTION_APP_NAME" = "null" ]; then
+                echo "Function App not found."
+                exit 1
+              fi
+
+              echo "Function App: $FUNCTION_APP_NAME"
+
+              echo "Finding Service Bus namespace..."
+
+              SB_NAMESPACE=$(az servicebus namespace list \
+                --resource-group "$RG" \
+                --query "[?starts_with(name, 'sb-vm-lab-')].name | [0]" \
+                -o tsv)
+
+              if [ -z "$SB_NAMESPACE" ] || [ "$SB_NAMESPACE" = "null" ]; then
+                echo "Service Bus namespace not found."
+                exit 1
+              fi
+
+              echo "Namespace: $SB_NAMESPACE"
+
+              echo "Deploying Function App..."
+
+              az functionapp deployment source config-zip \
+                --resource-group "$RG" \
+                --name "$FUNCTION_APP_NAME" \
+                --src "$(Pipeline.Workspace)/functionapp/functionapp.zip" \
+                --build-remote true
+
+              echo "Installing sender dependencies..."
+
+              python -m pip install --upgrade pip
+              python -m pip install -r scripts/requirements.txt
+
+              echo "Preparing VM request..."
+
+              export SERVICEBUS_NAMESPACE="$SB_NAMESPACE"
+              export SERVICEBUS_QUEUE_NAME="$(queueName)"
+
+              export VM_NAME="$VM_NAME_INPUT"
+              export VM_RESOURCE_GROUP="$VM_RG_INPUT"
+              export VM_OPERATION="$VM_OPERATION_INPUT"
+
+              export REQUESTED_BY="$BUILD_REQUESTED_FOR"
+
+              echo "Sending message to Service Bus..."
+
+              python scripts/send_vm_command.py
+
+              echo "VM request successfully submitted."
+
+          env:
+            VM_NAME_INPUT: ${{ parameters.vmName }}
+            VM_RG_INPUT: ${{ parameters.vmResourceGroup }}
+            VM_OPERATION_INPUT: ${{ parameters.operation }}
+            BUILD_REQUESTED_FOR: $(Build.RequestedFor)
