@@ -124,3 +124,159 @@ Href                                                                            
 https://func-vm-lab-p819wi.azurewebsites.net/admin/functions/process_vm_command  False         python      South India  func-vm-lab-p819wi/process_vm_command  rg-vm-sb-lab     https://func-vm-lab-p819wi.azurewebsites.net/admin/vfs/home/site/wwwroot/function_app.py  
 
 At this point, the Function should be listening to the Service Bus queue.
+
+Check the role assignments:
+az role assignment list `
+  --resource-group rg-vm-sb-lab `
+  --output table
+
+ Create azure-pipelines.yml
+The pipeline parameters let you choose the VM and the operation when you click Run Pipeline.  
+Create the pipeline in Azure DevOps
+1. Push your repository to Azure Repos.
+2. Open Pipelines.
+3. Select New Pipeline.
+4. Select Azure Repos Git.
+5. Select your repository.
+6. Choose Existing Azure Pipelines YAML file.
+7. Select /azure-pipelines.yml.
+8. Save and run.
+Make sure the pipeline is authorized to use sc-azure-vm-automation.
+
+The Azure DevOps service connection must use the identity whose object ID you passed into Terraform. It needs:
+- Reader on rg-vm-sb-lab.
+- Azure Service Bus Data Sender on the namespace.
+- Website Contributor on the Function App.
+It does not need VM Start/Stop permission.
+
+Verify the infrastructure
+Run:
+cd terraform
+
+terraform output
+
+Verify the VM:
+az vm show `
+  --resource-group rg-vm-sb-lab `
+  --name vm-sb-lab-01 `
+  --output table
+
+Verify the Function App:
+$functionApp = terraform output -raw function_app_name
+
+az functionapp show `
+  --resource-group rg-vm-sb-lab `
+  --name $functionApp `
+  --output table
+
+Check the Function App identity  
+
+az functionapp identity show `
+  --resource-group rg-vm-sb-lab `
+  --name $functionApp `
+  --output json
+Confirm that the system-assigned identity is enabled and has a principal ID.
+
+Run the Azure DevOps pipeline to stop the VM
+Open your pipeline and click Run Pipeline.
+You should see the parameters:
+Example pipeline parameters
+Virtual Machine Name: vm-sb-lab-01
+
+VM Resource Group: rg-vm-sb-lab
+
+VM Operation :stop
+
+Run the pipeline.
+Expected sender output:
+Finding Terraform-created Function App...
+
+Function App: func-vm-lab-xxxxxx
+
+Finding Service Bus namespace...
+
+Namespace: sb-vm-lab-xxxxxx
+
+Deploying Function App...
+
+Sending message to Service Bus...
+
+VM request successfully submitted to Service Bus.
+
+## Check Azure Function logs
+Open Azure Portal:
+1. Open your lab Function App.
+2. Select Functions.
+3. Open process_vm_command.
+4. Select Monitor.
+5. Check the execution logs.
+Expected logs:
+Received VM automation message.
+
+VM=vm-sb-lab-01
+State=running
+Operation=stop
+
+Deallocating VM vm-sb-lab-01
+
+VM deallocated successfully.
+The Function runs independently after the pipeline has sent the message.
+
+## Verify VM state
+Run this from PowerShell:
+
+az vm get-instance-view `
+  --resource-group rg-vm-sb-lab `
+  --name vm-sb-lab-01 `
+  --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" `
+  -o tsv
+
+ Expected result:  VM deallocated
+
+## Now the pipeline has run and vm is been deallocated ,How do i start the vm 
+Follow these steps.
+Step 1. Open Azure DevOps pipeline
+1. Open your Azure DevOps project.
+2. Go to Pipelines → Pipelines.
+3. Select your VM automation pipeline.
+4. Click Run pipeline.
+
+Step 2. Select pipeline parameters
+You should see parameters similar to these:
+Parameter	Value
+vmName	vm-sb-lab-01
+vmResourceGroup	rg-vm-sb-lab
+operation	start 
+![alt text](image.png)
+
+![alt text](image-1.png)
+
+![alt text](image-2.png)
+
+Verify VM power state
+Open PowerShell and execute:
+
+az vm get-instance-view `
+  --resource-group rg-vm-sb-lab `
+  --name vm-sb-lab-01 `
+  --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" `
+  -o tsv
+
+## One question ,I have created a readme.md in my repo locally and i put the observations in it ,so what happens when i push this updates to github,will the vm automattically shutdown/start.....will the pipeline automatically triggers  
+
+No. Pushing an updated README.md to GitHub will not automatically start or stop your Azure VM with your current pipeline configuration.
+our current pipeline configuration
+In the pipeline we created, you have:
+trigger: none
+pr: none
+
+This means:
+- trigger: none – no automatic pipeline execution when code is pushed.
+- pr: none – no automatic pipeline execution when a pull request is created.
+- You must manually run the pipeline from Azure DevOps.
+Therefore, even if you push changes to:
+- README.md
+- function_app.py
+- requirements.txt
+- Terraform files
+the pipeline will not automatically run.
